@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   if (window.__typoraQuestions) return;
-  window.__typoraQuestions = {version: '1.0.0'};
+  window.__typoraQuestions = {version: '1.0.1'};
   const boot = setInterval(() => {
     if (!window.File || !window.editor || !document.querySelector('#context-menu') || !window.reqnode) return;
     clearInterval(boot);
@@ -21,16 +21,42 @@
     const style = el('style');
     style.textContent = `.rq-overlay{position:fixed;inset:0;z-index:999999;background:#0007;display:flex;align-items:center;justify-content:center}.rq-panel{background:var(--bg-color,#fff);color:var(--text-color,#222);width:720px;max-width:92vw;max-height:85vh;overflow:auto;padding:24px;border-radius:12px;box-shadow:0 16px 60px #0005;font-size:15px}.rq-panel h2{margin:0 0 14px}.rq-panel pre{white-space:pre-wrap;max-height:180px;overflow:auto;padding:12px;background:#8881;border-left:3px solid #4c89d8}.rq-panel textarea{width:100%;min-height:130px;resize:vertical;padding:10px;background:var(--bg-color,#fff);color:inherit;border:1px solid #8887;border-radius:6px}.rq-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}.rq-panel button{padding:7px 14px;border:1px solid #8885;border-radius:6px;background:var(--bg-color,#fff);color:inherit;cursor:pointer}.rq-panel button.rq-primary{background:#286fc4;color:white}.rq-meta{font-size:12px;opacity:.75;overflow-wrap:anywhere}.rq-card{border-top:1px solid #8884;padding:14px 0}.rq-error{color:#d54444;white-space:pre-wrap}.rq-menu{display:block!important}.rq-menu a{cursor:pointer}.rq-launch{position:fixed;right:24px;bottom:34px;z-index:9990;border:1px solid #8885;border-radius:20px;padding:8px 16px;background:var(--bg-color,#fff);color:var(--text-color,#222);box-shadow:0 2px 12px #0002;cursor:pointer}`;
     document.head.appendChild(style);
-    let selected = null;
-    function takeSelection() {
+    let selected = null, selectionError = '', pending = null;
+    function takeSelection(target) {
       if (window.editor.sourceView && window.editor.sourceView.inSourceMode) return null;
       const s = window.getSelection(), write = document.querySelector('#write');
-      if (!s || s.isCollapsed || !s.rangeCount || !write) return null;
-      const r = s.getRangeAt(0);
-      if (!write.contains(r.startContainer) || !write.contains(r.endContainer)) return null;
-      const quote = s.toString(); if (!quote.trim()) return null;
-      const pre = document.createRange(); pre.selectNodeContents(write); pre.setEnd(r.startContainer, r.startOffset);
-      const post = document.createRange(); post.selectNodeContents(write); post.setStart(r.endContainer, r.endOffset);
+      if (!write) return null;
+      const node = target && (target.nodeType === 1 ? target : target.parentElement);
+      const wrapper = node && node.closest('.CodeMirror');
+      const block = node && node.closest('[mdtype="fences"], .md-fences');
+      const cm = (wrapper && wrapper.CodeMirror) || (block && window.editor.fences &&
+        window.editor.fences.queue && window.editor.fences.queue[block.getAttribute('cid')]);
+      let r, quote, before, after, renderedOffset;
+      if (cm && write.contains(block || wrapper)) {
+        // CodeMirror paints its selection; window.getSelection() is normally empty.
+        if (cm.listSelections && cm.listSelections().length !== 1) {
+          throw new Error('请一次选中一段连续代码后提问；暂不支持多个不连续选区。');
+        }
+        quote = cm.getSelection();
+        if (!quote.trim()) return null;
+        const code = cm.getValue(), from = cm.indexFromPos(cm.getCursor('from'));
+        const to = cm.indexFromPos(cm.getCursor('to'));
+        const pre = document.createRange(), post = document.createRange();
+        pre.selectNodeContents(write); pre.setEndBefore(block || wrapper);
+        post.selectNodeContents(write); post.setStartAfter(block || wrapper);
+        before = pre.toString() + '\n' + code.slice(0, from);
+        after = code.slice(to) + '\n' + post.toString();
+        // Use the block boundary for heading lookup, never CodeMirror's rendered line DOM.
+        r = document.createRange(); r.selectNode(block || wrapper); r.collapse(true);
+      } else {
+        if (!s || s.isCollapsed || !s.rangeCount) return null;
+        r = s.getRangeAt(0);
+        if (!write.contains(r.startContainer) || !write.contains(r.endContainer)) return null;
+        quote = s.toString(); if (!quote.trim()) return null;
+        const pre = document.createRange(); pre.selectNodeContents(write); pre.setEnd(r.startContainer, r.startOffset);
+        const post = document.createRange(); post.selectNodeContents(write); post.setStart(r.endContainer, r.endOffset);
+        before = pre.toString(); after = post.toString(); renderedOffset = before.length;
+      }
       const headings = [];
       for (const h of write.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
         if (r.comparePoint(h, 0) > 0) break;
@@ -38,8 +64,8 @@
       }
       const markdown = window.getMarkdown();
       return {markdown, anchor: core.capture({file: File.bundle.filePath, markdown, quote,
-        heading: headings.filter(Boolean).join(' > '), before:pre.toString().slice(-600),
-        after:post.toString().slice(0,600), renderedOffset:pre.toString().length})};
+        heading: headings.filter(Boolean).join(' > '), before:before.slice(-600),
+        after:after.slice(0,600), renderedOffset})};
     }
     function modal(title) {
       document.querySelectorAll('.rq-overlay').forEach(n=>n.remove());
@@ -67,7 +93,7 @@
     function ask(saved) {
       try {
         const item = saved ? {anchor:saved} : selected;
-        if (!item) throw new Error('请先在正文中选中文字，再右键选择“我有疑问”。暂不支持源码模式。');
+        if (!item) throw new Error(selectionError || '请先在正文或代码块中选中文字，再右键选择“我有疑问”。暂不支持源码模式。');
         const {panel,close} = modal(saved?'编辑疑问':'我有疑问');
         panel.appendChild(el('p',item.anchor.heading || '当前文档', 'rq-meta'));
         panel.appendChild(el('pre',item.anchor.quote));
@@ -112,10 +138,26 @@
         actions.querySelector('button').focus();
       } catch(e){window.alert('读取疑问失败：'+e.message);}
     }
-    // Capture before Typora's context-menu handlers can move or clear selection.
+    // Preserve the selection before CodeMirror/Typora process the right mouse button.
+    document.addEventListener('mousedown',e=>{
+      pending = null;
+      if (e.button !== 2 || e.target.closest('.rq-overlay')) return;
+      try {
+        pending = {item:takeSelection(e.target), file:File.bundle.filePath, target:e.target,
+          block:e.target.closest('.CodeMirror, [mdtype="fences"], .md-fences'), time:Date.now()};
+      } catch(err) {pending = {error:err.message, file:File.bundle.filePath, target:e.target, time:Date.now()};}
+    },true);
     document.addEventListener('contextmenu',e=>{
       if (e.target.closest('.rq-overlay')) return;
-      try {selected=takeSelection();} catch(err){selected=null;console.warn(err);}
+      const old = pending; pending = null; selected = null; selectionError = '';
+      const sameGesture = old && old.file === File.bundle.filePath && Date.now()-old.time < 2000 &&
+        (old.target === e.target || (old.block && old.block.contains(e.target)));
+      if (sameGesture && !(window.editor.sourceView && window.editor.sourceView.inSourceMode)) {
+        selected = old.item; selectionError = old.error || '';
+      }
+      if (!selected && !selectionError) {
+        try {selected=takeSelection(e.target);} catch(err){selectionError=err.message;console.warn(err);}
+      }
     },true);
     for (const menu of document.querySelectorAll('#context-menu, #context-menu-for-source')) {
       for (const [name,action] of [['我有疑问',()=>ask()],['疑问汇总 / 导出',manage]]) {

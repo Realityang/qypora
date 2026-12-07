@@ -1,12 +1,13 @@
 {
   "name": "qypora",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "A Typora plugin to capture questions on selected text and export them with context for precise AI answers.",
   "scripts": {
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
+    "codemirror": "^5.65.21",
     "jsdom": "^26.1.0"
   }
 }
