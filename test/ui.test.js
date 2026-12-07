@@ -84,3 +84,56 @@ test('real CodeMirror: forward/reverse, multiline, right-click selection loss an
   open();assert.ok(alerts[1].includes('不连续'));assert.equal(store.list(file).length,3);
   w.editor.sourceView.inSourceMode=true;open();assert.ok(alerts[2].includes('源码模式'));
 });
+test('dialogs preserve reading position on save/cancel/Escape/edit without refocusing the editor',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'qypora-scroll-test-'));
+  const dom=new JSDOM('<head></head><body><content><div id="write" tabindex="0"><h1>Chapter</h1><p>Selected passage</p><div class="CodeMirror-scroll"></div></div></content><ul id="context-menu"></ul></body>',{runScripts:'outside-only'});
+  t.after(()=>{dom.window.close();fs.rmSync(root,{recursive:true,force:true});});
+  const w=dom.window,d=w.document,content=d.querySelector('content'),write=d.querySelector('#write');
+  const codeScroll=d.querySelector('.CodeMirror-scroll'),file=path.join(root,'reading.md');
+  w.File={bundle:{filePath:file}};w.editor={sourceView:{inSourceMode:false}};
+  w.getMarkdown=()=> '# Chapter\nSelected passage';w.alert=msg=>assert.fail(msg);
+  w.reqnode=name=>name==='process'?{env:{APPDATA:root}}:name.endsWith('core.js')?core:require(name);
+  w.eval(fs.readFileSync(path.join(__dirname,'../plugin.js'),'utf8'));
+  await new Promise(r=>setTimeout(r,500));
+  let editorRefocus=0, leakedClicks=0;
+  const nativeFocus=write.focus.bind(write);
+  write.focus=()=>{editorRefocus++;content.scrollTop=0;nativeFocus();};
+  // Simulate Typora's editor click handler, which must not receive dialog clicks.
+  d.addEventListener('click',()=>{leakedClicks++;content.scrollTop=0;});
+  const wait=ms=>new Promise(r=>setTimeout(r,ms));
+  const click=label=>[...d.querySelectorAll('.rq-panel button')].find(b=>b.textContent===label).click();
+  const position=()=>{content.scrollTop=1820;content.scrollLeft=17;codeScroll.scrollLeft=93;};
+  const check=()=>assert.deepEqual([content.scrollTop,content.scrollLeft,codeScroll.scrollLeft],[1820,17,93]);
+  const open=()=>{
+    nativeFocus();position();const p=d.querySelector('#write p'),r=d.createRange();r.selectNodeContents(p);
+    w.getSelection().removeAllRanges();w.getSelection().addRange(r);
+    p.dispatchEvent(new w.MouseEvent('contextmenu',{bubbles:true}));
+    // Simulate a context menu moving the viewport before the modal opens.
+    content.scrollTop=1600;d.querySelector('#context-menu a').click();
+  };
+  for (const action of ['save','cancel','escape','shortcut']) {
+    open();const input=d.querySelector('.rq-panel textarea');input.value='Question';
+    content.scrollTop=0;codeScroll.scrollLeft=0;
+    if(action==='save')click('保存疑问');
+    else if(action==='cancel')click('取消');
+    else input.dispatchEvent(new w.KeyboardEvent('keydown',{key:action==='escape'?'Escape':'Enter',ctrlKey:action==='shortcut',bubbles:true}));
+    assert.equal(d.querySelector('.rq-overlay'),null);check();
+    // Deferred editor adjustment must also be corrected after the closing event.
+    content.scrollTop=0;await wait(70);check();
+  }
+  assert.equal(editorRefocus,0);assert.equal(leakedClicks,0);
+  // Switching from list to edit inherits the original viewport, not the removed modal's focus.
+  position();d.querySelector('.rq-launch').click();content.scrollTop=0;
+  click('编辑问题');click('取消');check();
+  // A failed validation keeps the dialog open; it must not focus or scroll the editor.
+  open();d.querySelector('.rq-panel textarea').value='';click('保存疑问');
+  assert.ok(d.querySelector('.rq-overlay'));assert.ok(d.querySelector('.rq-error').textContent.includes('请输入问题'));
+  click('取消');check();
+  // Do not apply the old document's viewport after a document switch.
+  open();w.File.bundle.filePath=path.join(root,'other.md');content.scrollTop=450;click('取消');
+  await wait(70);assert.equal(content.scrollTop,450);
+  w.File.bundle.filePath=file;
+  // After closing, a deliberate user scroll cancels any pending restoration.
+  open();click('取消');w.dispatchEvent(new w.Event('wheel'));content.scrollTop=2200;
+  await wait(260);assert.equal(content.scrollTop,2200);
+});
